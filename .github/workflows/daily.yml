@@ -39,6 +39,19 @@ jobs:
           sudo apt-get install --reinstall -y ca-certificates
           sudo update-ca-certificates
 
+      - name: Diagnose EUserv TLS certificate chain
+        run: |
+          set -o pipefail
+          echo "=== TLS peer certificate chain ==="
+          timeout 20s openssl s_client -connect support.euserv.com:443 -servername support.euserv.com -showcerts </dev/null 2>&1 | sed -n '/Certificate chain/,/Server certificate/p; /Verify return code/p; /verify error/p'
+          echo "=== Python Requests trust configuration ==="
+          python - <<'PY'
+          import ssl, requests
+          print("OpenSSL:", ssl.OPENSSL_VERSION)
+          print("Requests CA bundle:", requests.certs.where())
+          print("Default verify paths:", ssl.get_default_verify_paths())
+          PY
+
       - name: Check whether renewal is due
         id: renewal_gate
         shell: bash
