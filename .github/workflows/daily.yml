@@ -101,12 +101,18 @@ jobs:
             exit 1
           fi
 
-          echo "=== Verify intermediate identity and certificate chain ==="
-          openssl x509 -in "$workdir/intermediate.pem" -noout -subject -issuer -serial -fingerprint -sha256
-          openssl verify -purpose sslserver -verify_hostname support.euserv.com -CAfile /etc/ssl/certs/ca-certificates.crt -untrusted "$workdir/intermediate.pem" "$workdir/leaf.pem"
+          echo "=== Download official Root YR cross-sign from Let's Encrypt ==="
+          curl --fail --location --max-time 30 https://letsencrypt.org/certs/gen-y/root-yr-by-x1.pem -o "$workdir/root-yr-cross.pem"
+          openssl x509 -in "$workdir/root-yr-cross.pem" -noout -subject -issuer -fingerprint -sha256
+          openssl x509 -in "$workdir/root-yr-cross.pem" -noout -subject | grep -F "CN=Root YR"
+          openssl x509 -in "$workdir/root-yr-cross.pem" -noout -issuer | grep -F "CN=ISRG Root X1"
+
+          echo "=== Verify complete chain to an existing trusted root ==="
+          cat "$workdir/intermediate.pem" "$workdir/root-yr-cross.pem" > "$workdir/untrusted-chain.pem"
+          openssl verify -purpose sslserver -verify_hostname support.euserv.com -CAfile /etc/ssl/certs/ca-certificates.crt -untrusted "$workdir/untrusted-chain.pem" "$workdir/leaf.pem"
 
           echo "=== Build Requests CA bundle after successful verification ==="
-          cat /etc/ssl/certs/ca-certificates.crt "$workdir/intermediate.pem" > "$RUNNER_TEMP/euserv-ca-bundle.pem"
+          cat /etc/ssl/certs/ca-certificates.crt "$workdir/intermediate.pem" "$workdir/root-yr-cross.pem" > "$RUNNER_TEMP/euserv-ca-bundle.pem"
           echo "REQUESTS_CA_BUNDLE=$RUNNER_TEMP/euserv-ca-bundle.pem" >> "$GITHUB_ENV"
           echo "Verified intermediate chain; TLS certificate verification remains enabled."
 
