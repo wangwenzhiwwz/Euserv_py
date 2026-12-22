@@ -39,31 +39,46 @@ jobs:
           sudo apt-get install --reinstall -y ca-certificates
           sudo update-ca-certificates
 
-      - name: Diagnose EUserv TLS certificate metadata
+      - name: Repair and verify EUserv TLS intermediate chain
         shell: bash
         run: |
-          set -uo pipefail
+          set -euo pipefail
           workdir="$(mktemp -d)"
           trap 'rm -rf "$workdir"' EXIT
 
-          echo "=== Capture server-presented certificate chain ==="
+          echo "=== Capture EUserv leaf certificate ==="
           timeout 20s openssl s_client -connect support.euserv.com:443 -servername support.euserv.com -showcerts </dev/null > "$workdir/s_client.txt" 2>&1 || true
           awk '/-----BEGIN CERTIFICATE-----/{n++} n==1{print} /-----END CERTIFICATE-----/&&n==1{exit}' "$workdir/s_client.txt" > "$workdir/leaf.pem"
-          if ! openssl x509 -in "$workdir/leaf.pem" -noout >/dev/null 2>&1; then
-            echo "Could not extract the leaf certificate from the TLS handshake."
-            sed -n '1,100p' "$workdir/s_client.txt"
+          openssl x509 -in "$workdir/leaf.pem" -noout -subject -issuer -serial -dates -fingerprint -sha256
+
+          echo "=== Read CA Issuers URL from the leaf certificate ==="
+          issuer_url="$(openssl x509 -in "$workdir/leaf.pem" -noout -text | sed -n '/Authority Information Access/,/X509v3/p' | sed -n 's/.*CA Issuers - URI:\(https\?:\/\/[^[:space:]]*\).*/\1/p' | head -n1)"
+          if [ -z "$issuer_url" ]; then
+            echo "No CA Issuers URL found in the certificate."
+            exit 1
+          fi
+          echo "CA Issuers URL: $issuer_url"
+
+          echo "=== Download the issuing intermediate certificate ==="
+          curl --fail --location --max-time 30 "$issuer_url" -o "$workdir/intermediate.der"
+          if openssl x509 -inform DER -in "$workdir/intermediate.der" -out "$workdir/intermediate.pem" 2>/dev/null; then
+            :
+          elif openssl x509 -inform PEM -in "$workdir/intermediate.der" -out "$workdir/intermediate.pem" 2>/dev/null; then
+            :
+          else
+            echo "Downloaded issuer object is not a readable X.509 certificate."
             exit 1
           fi
 
-          echo "=== Leaf certificate identity ==="
-          openssl x509 -in "$workdir/leaf.pem" -noout -subject -issuer -serial -dates -fingerprint -sha256
-          echo "=== Authority Information Access extension ==="
-          openssl x509 -in "$workdir/leaf.pem" -noout -text | grep -A8 -B2 -E 'Authority Information Access|CA Issuers|OCSP' || true
-          echo "=== Server-presented chain summary ==="
-          grep -E '^(Certificate chain|[[:space:]]*[0-9]+ s:|[[:space:]]*i:|Verify return code:|depth=|verify error:)' "$workdir/s_client.txt" || true
-          echo "=== System trust verification ==="
-          openssl verify -purpose sslserver -verify_hostname support.euserv.com -CAfile /etc/ssl/certs/ca-certificates.crt "$workdir/leaf.pem" || true
-          echo "TLS diagnostic completed; no certificate verification was disabled."
+          echo "=== Verify intermediate identity and certificate chain ==="
+          openssl x509 -in "$workdir/intermediate.pem" -noout -subject -issuer -serial -fingerprint -sha256
+          openssl verify -purpose sslserver -verify_hostname support.euserv.com -CAfile /etc/ssl/certs/ca-certificates.crt -untrusted "$workdir/intermediate.pem" "$workdir/leaf.pem"
+
+          echo "=== Build Requests CA bundle after successful verification ==="
+          cat /etc/ssl/certs/ca-certificates.crt "$workdir/intermediate.pem" > "$RUNNER_TEMP/euserv-ca-bundle.pem"
+          echo "REQUESTS_CA_BUNDLE=$RUNNER_TEMP/euserv-ca-bundle.pem" >> "$GITHUB_ENV"
+          echo "Verified intermediate chain; TLS certificate verification remains enabled."
+
       - name: Check whether renewal is due
         id: renewal_gate
         shell: bash
@@ -102,8 +117,6 @@ jobs:
         if: steps.renewal_gate.outputs.due == 'true'
         id: run_renewal
         env:
-          # Use the refreshed Ubuntu trust store; keep TLS certificate verification enabled.
-          REQUESTS_CA_BUNDLE: ${{ env.EUSERV_CA_BUNDLE }}
           # Primary account
           EUSERV_EMAIL: ${{ secrets.EUSERV_EMAIL }}
           EUSERV_PASSWORD: ${{ secrets.EUSERV_PASSWORD }}
