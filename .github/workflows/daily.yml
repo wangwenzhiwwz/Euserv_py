@@ -33,6 +33,12 @@ jobs:
           cache: 'pip'
           cache-dependency-path: requirements.txt
 
+      - name: Refresh system CA certificates
+        run: |
+          sudo apt-get update
+          sudo apt-get install --reinstall -y ca-certificates
+          sudo update-ca-certificates
+
       - name: Check whether renewal is due
         id: renewal_gate
         shell: bash
@@ -71,6 +77,8 @@ jobs:
         if: steps.renewal_gate.outputs.due == 'true'
         id: run_renewal
         env:
+          # Use the refreshed Ubuntu trust store; keep TLS certificate verification enabled.
+          REQUESTS_CA_BUNDLE: /etc/ssl/certs/ca-certificates.crt
           # Primary account
           EUSERV_EMAIL: ${{ secrets.EUSERV_EMAIL }}
           EUSERV_PASSWORD: ${{ secrets.EUSERV_PASSWORD }}
