@@ -110,6 +110,11 @@ jobs:
           echo "REQUESTS_CA_BUNDLE=$RUNNER_TEMP/euserv-ca-bundle.pem" >> "$GITHUB_ENV"
           echo "Verified intermediate chain; TLS certificate verification remains enabled."
 
+      - name: Verify Python Requests TLS
+        if: steps.renewal_gate.outputs.due == 'true'
+        run: |
+          python -c "import requests; r=requests.get('https://support.euserv.com/index.iphp', timeout=30); print(f'Requests TLS preflight passed; HTTP status={r.status_code}')"
+
       - name: Compile-check renewal script
         if: steps.renewal_gate.outputs.due == 'true'
         id: syntax_check
