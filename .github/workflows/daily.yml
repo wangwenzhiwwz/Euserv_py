@@ -33,13 +33,44 @@ jobs:
           cache: 'pip'
           cache-dependency-path: requirements.txt
 
+      - name: Check whether renewal is due
+        id: renewal_gate
+        shell: bash
+        run: |
+          TODAY="$(date -u +%F)"
+          NEXT_DATE=""
+          if [ -s next_renewal_date.txt ]; then
+            NEXT_DATE="$(tr -d '[:space:]' < next_renewal_date.txt)"
+          fi
+
+          # 首次运行或状态文件无效时执行一次，避免因状态损坏而永久跳过。
+          if ! [[ "$NEXT_DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || ! date -u -d "$NEXT_DATE" >/dev/null 2>&1; then
+            echo "due=true" >> "$GITHUB_OUTPUT"
+            echo "No valid saved renewal date; running a safety check."
+          elif [ "$GITHUB_EVENT_NAME" != "schedule" ] || [[ "$TODAY" > "$NEXT_DATE" || "$TODAY" == "$NEXT_DATE" ]]; then
+            echo "due=true" >> "$GITHUB_OUTPUT"
+            echo "Renewal check is due: today=$TODAY next=$NEXT_DATE event=$GITHUB_EVENT_NAME"
+          else
+            echo "due=false" >> "$GITHUB_OUTPUT"
+            echo "Not due yet: today=$TODAY next=$NEXT_DATE; skipping login and renewal."
+          fi
+
+      - name: Install dependencies
+        if: steps.renewal_gate.outputs.due == 'true'
+        id: install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
       - name: Refresh system CA certificates
+        if: steps.renewal_gate.outputs.due == 'true'
         run: |
           sudo apt-get update
           sudo apt-get install --reinstall -y ca-certificates
           sudo update-ca-certificates
 
       - name: Repair and verify EUserv TLS intermediate chain
+        if: steps.renewal_gate.outputs.due == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -78,35 +109,6 @@ jobs:
           cat /etc/ssl/certs/ca-certificates.crt "$workdir/intermediate.pem" > "$RUNNER_TEMP/euserv-ca-bundle.pem"
           echo "REQUESTS_CA_BUNDLE=$RUNNER_TEMP/euserv-ca-bundle.pem" >> "$GITHUB_ENV"
           echo "Verified intermediate chain; TLS certificate verification remains enabled."
-
-      - name: Check whether renewal is due
-        id: renewal_gate
-        shell: bash
-        run: |
-          TODAY="$(date -u +%F)"
-          NEXT_DATE=""
-          if [ -s next_renewal_date.txt ]; then
-            NEXT_DATE="$(tr -d '[:space:]' < next_renewal_date.txt)"
-          fi
-
-          # 首次运行或状态文件无效时执行一次，避免因状态损坏而永久跳过。
-          if ! [[ "$NEXT_DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || ! date -u -d "$NEXT_DATE" >/dev/null 2>&1; then
-            echo "due=true" >> "$GITHUB_OUTPUT"
-            echo "No valid saved renewal date; running a safety check."
-          elif [ "$GITHUB_EVENT_NAME" != "schedule" ] || [[ "$TODAY" > "$NEXT_DATE" || "$TODAY" == "$NEXT_DATE" ]]; then
-            echo "due=true" >> "$GITHUB_OUTPUT"
-            echo "Renewal check is due: today=$TODAY next=$NEXT_DATE event=$GITHUB_EVENT_NAME"
-          else
-            echo "due=false" >> "$GITHUB_OUTPUT"
-            echo "Not due yet: today=$TODAY next=$NEXT_DATE; skipping login and renewal."
-          fi
-
-      - name: Install dependencies
-        if: steps.renewal_gate.outputs.due == 'true'
-        id: install
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
 
       - name: Compile-check renewal script
         if: steps.renewal_gate.outputs.due == 'true'
