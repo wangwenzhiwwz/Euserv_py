@@ -5,3 +5,4 @@ Retry after indentation and git-state fixes: 2026-11-21T03:00:00Z
 Validate resilient daily schedule: 2026-11-21T03:10:00Z
 Manual renewal check: 2026-12-22T03:55:00Z
 TLS CA repair verification: 2026-12-22
+TLS chain diagnostic: 2026-12-22
