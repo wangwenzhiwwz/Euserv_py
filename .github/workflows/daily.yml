@@ -39,18 +39,44 @@ jobs:
           sudo apt-get install --reinstall -y ca-certificates
           sudo update-ca-certificates
 
-      - name: Diagnose EUserv TLS certificate chain
+      - name: Repair and verify EUserv TLS intermediate chain
+        shell: bash
         run: |
-          set -o pipefail
-          echo "=== TLS peer certificate chain ==="
-          timeout 20s openssl s_client -connect support.euserv.com:443 -servername support.euserv.com -showcerts </dev/null 2>&1 | sed -n '/Certificate chain/,/Server certificate/p; /Verify return code/p; /verify error/p'
-          echo "=== Python Requests trust configuration ==="
-          python - <<'PY'
-          import ssl, requests
-          print("OpenSSL:", ssl.OPENSSL_VERSION)
-          print("Requests CA bundle:", requests.certs.where())
-          print("Default verify paths:", ssl.get_default_verify_paths())
-          PY
+          set -euo pipefail
+          workdir="$(mktemp -d)"
+          trap 'rm -rf "$workdir"' EXIT
+
+          # EUserv currently serves the leaf certificate but omits its Let's Encrypt intermediate.
+          timeout 20s openssl s_client -connect support.euserv.com:443 -servername support.euserv.com </dev/null 2>/dev/null |
+            openssl x509 -out "$workdir/leaf.pem"
+
+          issuer_url="$(openssl x509 -in "$workdir/leaf.pem" -noout -text |
+            sed -n 's/.*CA Issuers - URI:\\(.*\\)/\\1/p' | head -n 1)"
+          if [ -z "$issuer_url" ]; then
+            echo "Could not read CA Issuers URL from EUserv leaf certificate."
+            exit 1
+          fi
+          echo "Retrieved issuer URL from the presented certificate."
+
+          curl --fail --silent --show-error --location "$issuer_url" -o "$workdir/intermediate.bin"
+          if openssl x509 -inform DER -in "$workdir/intermediate.bin" -out "$workdir/intermediate.pem" 2>/dev/null; then
+            :
+          elif openssl x509 -inform PEM -in "$workdir/intermediate.bin" -out "$workdir/intermediate.pem" 2>/dev/null; then
+            :
+          else
+            echo "The issuer endpoint did not return a valid X.509 certificate."
+            exit 1
+          fi
+
+          # Never trust the downloaded certificate blindly: verify the live leaf through it
+          # to an already trusted system root before using it as an additional chain cert.
+          openssl verify -purpose sslserver -verify_hostname support.euserv.com \
+            -CAfile /etc/ssl/certs/ca-certificates.crt \
+            -untrusted "$workdir/intermediate.pem" "$workdir/leaf.pem"
+
+          cat /etc/ssl/certs/ca-certificates.crt "$workdir/intermediate.pem" > "$RUNNER_TEMP/euserv-ca-bundle.pem"
+          echo "EUSERV_CA_BUNDLE=$RUNNER_TEMP/euserv-ca-bundle.pem" >> "$GITHUB_ENV"
+          echo "Verified EUserv leaf certificate against the system trust store plus its issuer."
 
       - name: Check whether renewal is due
         id: renewal_gate
@@ -91,7 +117,7 @@ jobs:
         id: run_renewal
         env:
           # Use the refreshed Ubuntu trust store; keep TLS certificate verification enabled.
-          REQUESTS_CA_BUNDLE: /etc/ssl/certs/ca-certificates.crt
+          REQUESTS_CA_BUNDLE: ${{ env.EUSERV_CA_BUNDLE }}
           # Primary account
           EUSERV_EMAIL: ${{ secrets.EUSERV_EMAIL }}
           EUSERV_PASSWORD: ${{ secrets.EUSERV_PASSWORD }}
